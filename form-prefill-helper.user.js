@@ -2,13 +2,13 @@
 // @name         表单预填助手：预填与定时提交
 // @namespace    local.qqform.prefill
 // @license      MIT
-// @version      1.2.3
+// @version      1.2.4
 // @description  独立第三方表单工具：识别题目、保存预填、定时提交和日志；与平台官方无关联。
 // @match        https://docs.qq.com/form/*
-// @homepageURL  https://github.com/DreamYuande/form-prefill-helper
-// @supportURL   https://github.com/DreamYuande/form-prefill-helper/issues
-// @downloadURL  https://raw.githubusercontent.com/DreamYuande/form-prefill-helper/main/form-prefill-helper.user.js
-// @updateURL    https://raw.githubusercontent.com/DreamYuande/form-prefill-helper/main/form-prefill-helper.user.js
+// @homepageURL  https://github.com/DreamYuande/tx-form-prefill-helper
+// @supportURL   https://github.com/DreamYuande/tx-form-prefill-helper/issues
+// @downloadURL  https://raw.githubusercontent.com/DreamYuande/tx-form-prefill-helper/main/form-prefill-helper.user.js
+// @updateURL    https://raw.githubusercontent.com/DreamYuande/tx-form-prefill-helper/main/form-prefill-helper.user.js
 // @run-at       document-end
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -16,6 +16,7 @@
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
+// @grant        GM_info
 // @noframes
 // ==/UserScript==
 
@@ -57,12 +58,47 @@
   function parseTime(s) {
     return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(s || '') ? Date.parse(`${s}+08:00`) : NaN;
   }
-  function openingTime(s, now = Date.now()) {
-    const m = String(s).match(/(?:(\d{4})[-年/])?(\d{1,2})[-月/](\d{1,2})日?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*开始/);
-    if (!m) return '';
-    const y = m[1] || new Date(now + 28800000).getUTCFullYear();
-    return `${y}-${pad(m[2])}-${pad(m[3])}T${pad(m[4])}:${pad(m[5])}:${pad(m[6] || 0)}`;
+  // 收集表头部的真实文案由 getCollectTimeDescription 生成，实测到的形态：
+  //   只设开始时间        “MM-DD HH:mm开始”
+  //   只设截止时间        “MM-DD HH:mm截止”
+  //   同日起止            “MM-DD HH:mm-HH:mm”
+  //   跨日起止            “MM-DD HH:mm至MM-DD HH:mm”
+  //   按天开放            “12-07至12-15”（不给时分，实测自 docs.qq.com 填写页）
+  // 只有跨年时才补年份。旧实现只认“开始 + 时分”，起止同时设置或按天开放时都匹配不到，
+  // 面板就一直停在“未识别到开放时间”。
+  const STAMP = '(?:(?<y>\\d{4})[年.\\-/])?(?:(?<mo>\\d{1,2})[月.\\-/](?<d>\\d{1,2})日?)?\\s*(?<h>\\d{1,2})[:：](?<mi>\\d{2})(?:[:：](?<s>\\d{2}))?';
+  // 返回 { at, kind, label }：kind=time 表示页面给了具体时刻；kind=date 表示只给日期
+  // （按天开放，例如实测到的“12-07至12-15”）；kind=none 表示读不到。
+  function readOpening(s, now = Date.now()) {
+    const text = String(s ?? '').replace(/\s+/g, ' ').trim();
+    const none = { at: '', kind: 'none', label: '' };
+    if (!text || /未设置/.test(text)) return none;
+    // “截止”单独出现表示不限制开始时间；“开始”或区间才表示有开放信息。
+    const ranged = /至|~/.test(text) || /\d{1,2}[:：]\d{2}\s*[-–—－]\s*\d{1,2}[:：]\d{2}/.test(text);
+    if (!/开始/.test(text) && !ranged) return none;
+    const re = new RegExp(STAMP, 'g');
+    let m;
+    // 区间文案取第一个带日期的时间戳，也就是开放时刻；后半段没有日期，直接跳过。
+    while ((m = re.exec(text))) {
+      const g = m.groups;
+      if (!g.mo || !g.d) continue;
+      const month = Number(g.mo), day = Number(g.d), hour = Number(g.h), minute = Number(g.mi);
+      if (!month || !day || month > 12 || day > 31 || hour > 23 || minute > 59) continue;
+      const y = g.y || new Date(now + 28800000).getUTCFullYear();
+      return { at: `${y}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(g.s || 0)}`, kind: 'time', label: text };
+    }
+    // 只给日期时按开始日 00:00 处理，并在面板上说明这是按天开放。
+    const dm = text.match(/(?:(\d{4})[年.\-/])?(\d{1,2})[月.\-/](\d{1,2})日?/);
+    if (dm) {
+      const month = Number(dm[2]), day = Number(dm[3]);
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const y = dm[1] || new Date(now + 28800000).getUTCFullYear();
+        return { at: `${y}-${pad(month)}-${pad(day)}T00:00:00`, kind: 'date', label: text };
+      }
+    }
+    return none;
   }
+  function openingTime(s, now = Date.now()) { return readOpening(s, now).at; }
   function normalize(raw) {
     const data = raw?.data || raw;
     const form = data?.initialAttributedText?.text ? JSON.parse(data.initialAttributedText.text) : data;
@@ -144,16 +180,17 @@
     return Math.max(1, remaining);
   }
   if (typeof module === 'object' && module.exports) {
-    module.exports = { parseTime, openingTime, normalize, buildAnswers, runAttempt, nextDelay }; return;
+    module.exports = { parseTime, openingTime, readOpening, openingFromNotice, normalize, buildAnswers, runAttempt, nextDelay }; return;
   }
   const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const match = location.pathname.match(/^\/form\/(?:page\/|fill\/)?([^/]+)\/?$/);
   if (!match || !/^D[A-Za-z0-9_-]+$/.test(match[1])) return;
-  if (location.hash && !/^#\/?(?:fill)?\/?(?:\?.*)?$/.test(location.hash)) return;
+  // 已提交过的表单会自动落到 #/fill-detail（详情页），头部时间仍然渲染，也要能读。
+  if (location.hash && !/^#\/?(?:fill(?:-detail)?)?\/?(?:\?.*)?$/.test(location.hash)) return;
   if (document.getElementById('qqform-prefill-assistant')) return;
   const urlId = match[1], KEY = `qqform-prefill-v1:${urlId}`, TASK = `${KEY}:task`, OWNERKEY = `${KEY}:owner`;
   const OWNER = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  let schema, required = new Set(), busy = false, owned = false, knownOpening = '', submitTimer = 0, logTimer = 0, activeTab = 'normal';
+  let schema, required = new Set(), busy = false, owned = false, knownOpening = '', knownOpeningKind = 'none', knownOpeningLabel = '', submitTimer = 0, logTimer = 0, activeTab = 'normal';
   const LOGKEY = `${KEY}:logs`;
   let logs = GM_getValue(LOGKEY, []);
   if (!Array.isArray(logs)) logs = [];
@@ -169,16 +206,48 @@
     .tabs{flex:none;display:flex;padding:0 12px;border-bottom:1px solid #eaf0f6;gap:18px}.tabs button{border:0;border-radius:0;padding:8px 3px 7px;background:transparent;font-size:11px;color:#91a0b2;border-bottom:2px solid transparent}.tabs button[aria-selected=true]{border-bottom-color:#3972d9;color:#356dcc;font-weight:600}.tabs span{font-size:9px;margin-left:3px;color:#a5b1c0}
     .body{flex:1;min-height:0;padding:10px 12px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dce4ee transparent}.body::-webkit-scrollbar{width:4px}.body::-webkit-scrollbar-thumb{background:#dce4ee;border-radius:4px}p{margin:0}#summary{font-size:10px;color:#93a1b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px}.section-heading{display:none}#fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}.row{min-width:0}.row.wide{grid-column:1/-1}.title{display:block;font-size:10px;font-weight:500;color:#6e7f95;margin-bottom:3px}
     input:not([type=checkbox]),textarea,select{display:block;width:100%;min-width:0;padding:6px 8px;border:1px solid #e0e7f0;border-radius:7px;background:#f8fafd;color:#2c4565;font-size:11px}textarea{height:31px;min-height:31px;resize:vertical;line-height:17px}textarea::placeholder{color:#b0b9c7;font-size:10px}select{height:31px}input:not([type=checkbox]):focus,textarea:focus,select:focus{outline:none;border-color:#92b0e5;background:white;box-shadow:0 0 0 2px #edf3ff}.option{display:flex;align-items:center;gap:6px;font-size:10px;padding:4px 0}input[type=checkbox]{width:13px;height:13px;margin:0;accent-color:#3972d9;flex:none}fieldset{border:0;padding:0;margin:0;min-width:0}.warn{font-size:10px;color:#b27c50}
-    .schedule{margin-top:10px;padding-top:9px;border-top:1px solid #edf1f7}.follow{display:flex;align-items:center;gap:5px;font-size:10px;color:#8090a6;margin-bottom:6px;cursor:pointer}.follow span:last-child{margin-left:auto;font-size:9px;color:#a8b3c1}.time-card>.title{display:none}#time{font-variant-numeric:tabular-nums;font-size:11px;padding:6px;background:#fafcff}#timehint{display:none}
+    .schedule{margin-top:10px;padding-top:9px;border-top:1px solid #edf1f7}.follow{display:flex;align-items:center;gap:5px;font-size:10px;color:#8090a6;margin-bottom:6px;cursor:pointer}.follow span:last-child{margin-left:auto;font-size:9px;color:#a8b3c1}.time-card>.title{display:none}#time{font-variant-numeric:tabular-nums;font-size:11px;padding:6px;background:#fafcff}#timehint{display:block;font-size:9px;line-height:1.6;color:#9aa8ba;margin-top:4px}#timehint:empty{display:none}#gate{padding:16px 4px;text-align:center}#gate b{display:block;font-size:12px;color:#2b466b;margin-bottom:7px}#gate p{font-size:10px;color:#93a1b2;line-height:1.8;margin-bottom:11px}#gate button{font-size:10px;padding:5px 9px}#panel[data-login=out] #summary,#panel[data-login=out] #fields,#panel[data-login=out] .schedule,#panel[data-login=out] footer,#panel[data-login=out] .tabs{display:none}
     footer{flex:none;padding:8px 12px 9px;border-top:1px solid #eaf0f7;background:#fff}.timer{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:5px}.timer-label{font-size:9px;color:#8ba0bb;display:flex;align-items:center;gap:4px}.dot{width:4px;height:4px;border-radius:50%;background:#9ab2d1}#count{font-size:14px;line-height:20px;font-weight:600;color:#3d6eb9;white-space:nowrap;font-variant-numeric:tabular-nums}#status{font-size:9px;line-height:14px;color:#92a0b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:7px}#panel[data-phase=success] #count{color:#258376}#panel[data-phase=unknown] #status,#panel[data-phase=rejected] #status{color:#b0784b}.actions{display:grid;grid-template-columns:1fr auto;gap:7px}.primary{background:#3972d9;color:white;border-color:#3972d9;font-size:11px;font-weight:600}.primary:hover{background:#2f63c2}#stop{font-size:10px;color:#91a0b4}.secondary{display:flex;justify-content:center;gap:18px;margin-top:5px}.secondary button{border:0;padding:1px 3px;font-size:9px;color:#9aa9bc;background:transparent}.footnote{display:none}
     .metrics{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:9px}.metric{padding:7px 8px;background:#f7f9fd;border:1px solid #edf1f7;border-radius:8px;min-width:0}.metric span{display:block;font-size:9px;color:#9aa8ba}.metric b{display:block;font-size:11px;font-weight:500;color:#5d7799;margin-top:2px;white-space:nowrap}.log-tools{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;gap:6px}.log-tools span{font-size:9px;color:#a0adbd}.log-tools button{font-size:9px;padding:4px 7px}#log-list{margin:0;padding:0;list-style:none}.entry{padding:7px 0;border-bottom:1px solid #f0f3f8;display:grid;grid-template-columns:76px 1fr;gap:6px;font-size:10px;color:#718198;line-height:1.55;overflow-wrap:anywhere}.entry time{font:9px/1.7 Consolas,monospace;color:#9baabf}.entry[data-level=error]{color:#b17b4b}.entry[data-level=success]{color:#368976}.empty{font-size:10px;color:#a1aec0;padding:15px 0;text-align:center}.hint{font-size:10px;color:#9ba8b8;line-height:1.7}details{border-top:1px solid #edf1f7;margin-top:12px;padding-top:8px}summary{cursor:pointer;font-size:10px;color:#9aa9bb}details p{margin-top:7px}#clear{font-size:9px;color:#ae8c8c;background:#fffafb;border-color:#f1e6e9;margin-top:8px;padding:4px 6px}
     #open{pointer-events:auto;position:absolute;right:18px;bottom:22px;border:0;border-radius:22px;background:#3972d9;color:#fff;box-shadow:0 4px 18px #3972d938;padding:9px 13px;font-size:11px}@media(max-width:380px){#panel{right:8px;top:12px}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
-  </style><section id="panel" role="dialog" aria-label="报名预填与定时提交" data-phase="idle"><header id="drag" title="按住标题栏拖动位置"><div class="brand" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="4" width="14" height="17" rx="3"/><path d="M9 4V3h6v3H9V4M9 11h6M9 15h4"/></svg></div><div class="heading"><h3>表单预填助手<span class="version">1.2.3</span></h3></div><span class="grip" aria-hidden="true">⠿</span><button id="close" aria-label="收起" title="收起，计时继续">−</button></header>
+  </style><section id="panel" role="dialog" aria-label="报名预填与定时提交" data-phase="idle"><header id="drag" title="按住标题栏拖动位置"><div class="brand" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="4" width="14" height="17" rx="3"/><path d="M9 4V3h6v3H9V4M9 11h6M9 15h4"/></svg></div><div class="heading"><h3>表单预填助手<span class="version">1.2.4</span></h3></div><span class="grip" aria-hidden="true">⠿</span><button id="close" aria-label="收起" title="收起，计时继续">−</button></header>
     <nav class="tabs" role="tablist" aria-label="面板内容"><button id="tab-normal" role="tab" aria-selected="true" aria-controls="normal-page">常规</button><button id="tab-log" role="tab" aria-selected="false" aria-controls="log-page">日志<span id="log-count">0</span></button></nav>
-    <div id="normal-page" class="body" role="tabpanel" aria-labelledby="tab-normal"><p id="summary">正在识别问卷……</p><fieldset id="config"><div class="section-heading"><span id="field-count"></span></div><div id="fields"></div><div class="schedule"><div class="time-card"><label class="follow"><input id="follow" type="checkbox" checked><span>跟随问卷开放时间</span><span>北京时间</span></label><label class="title" for="time">提交时间</label><input id="time" type="datetime-local" step="1"><p id="timehint"></p></div></div></fieldset></div>
+    <div id="normal-page" class="body" role="tabpanel" aria-labelledby="tab-normal"><div id="gate" hidden><b>请先登录腾讯文档</b><p>未登录时读不到题目和开放时间。在本页登录后会自动继续识别，无需刷新。</p><button id="recheck">我已完成登录，重新检测</button></div><p id="summary">正在识别问卷……</p><fieldset id="config"><div class="section-heading"><span id="field-count"></span></div><div id="fields"></div><div class="schedule"><div class="time-card"><label class="follow"><input id="follow" type="checkbox" checked><span>跟随问卷开放时间</span><span>北京时间</span></label><label class="title" for="time">提交时间</label><input id="time" type="datetime-local" step="1"><p id="timehint"></p></div></div></fieldset></div>
     <div id="log-page" class="body" role="tabpanel" aria-labelledby="tab-log" hidden><div class="metrics"><div class="metric"><span>计划提交</span><b id="metric-target">—</b></div><div class="metric"><span>定时触发偏差</span><b id="metric-trigger">—</b></div><div class="metric"><span>请求发起偏差</span><b id="metric-sent">—</b></div><div class="metric"><span>响应耗时</span><b id="metric-network">—</b></div></div><div class="log-tools"><span>仅记录时间和状态</span><button id="copy-log">复制日志</button></div><ul id="log-list" aria-live="polite"></ul><details><summary>说明与本地记录</summary><p class="hint">按住标题栏拖动，收起后计时继续。默认跟随开放时间，手动修改可自定义。刷新或离开会取消定时，预填保留。</p><p class="hint">后台计时节流、系统时钟、网络及服务器处理均可能影响后台记录时间。日志中的偏差按本机时钟计算，不代表服务器入库耗时；复制日志可帮助定位。</p><p class="hint">仅适配普通收集表的常见题型，附件、签名、考试、名单和跳题等特殊流程暂不支持。验证码需自行处理。</p><button id="clear">清除本表预填及提交记录</button></details></div>
     <footer><div class="timer"><div class="timer-label"><span class="dot"></span>倒计时</div><div id="count">等待启动</div></div><div id="status" role="status">正在准备……</div><div class="actions"><button id="arm" class="primary">启动定时提交</button><button id="stop">取消</button></div><div class="secondary"><button id="save">保存预填</button><button id="scan">重新识别</button></div></footer></section><button id="open" hidden>报名助手</button>`;
   const $ = s => ui.querySelector(s);
+  // 版本号以脚本头部的 @version 为准，避免面板、日志与元数据三处写死不一致。
+  const VERSION = (typeof GM_info === "object" && GM_info?.script?.version) || "1.2.4";
+  $(".version").textContent = VERSION;
+  // 未登录时先只显示登录提示：题目和开放时间都靠登录态接口与渲染结果，未登录必然读不到。
+  let loginOut = null, loginTimer = 0;
+  async function isLoggedIn() {
+    try {
+      const r = await fetch('/cgi-bin/online_docs/user_info?get_vip_info=1', { credentials: 'include', cache: 'no-store' });
+      const j = await r.json();
+      return j?.retcode === 0 || j?.ret === 0;
+    } catch { return true; } // 接口本身异常时不拦人，交给识别流程报错
+  }
+  function setLoginState(ok) {
+    if (loginOut === !ok) return;
+    loginOut = !ok;
+    $('#panel').dataset.login = ok ? 'in' : 'out';
+    $('#gate').hidden = ok;
+    if (!ok) $('#status').textContent = '请先登录腾讯文档';
+    if (ok && loginTimer) { clearInterval(loginTimer); loginTimer = 0; }
+  }
+  // 登录可能发生在页面里，轮询只在未登录时开启，页面隐藏时跳过。
+  function watchLogin() {
+    if (loginTimer) return;
+    loginTimer = setInterval(async () => {
+      if (document.hidden || !loginOut) return;
+      if (await isLoggedIn()) { setLoginState(true); guard(scan)(); }
+    }, 3000);
+  }
+  async function boot() {
+    if (await isLoggedIn()) { setLoginState(true); await scan(); }
+    else { setLoginState(false); watchLogin(); }
+  }
   function clock(at) { return Number.isFinite(at) ? new Date(at + 28800000).toISOString().slice(11, 23) : '—'; }
   function addLog(message, level = 'info', at = Date.now()) {
     logs.push({ at, message: String(message), level }); logs = logs.slice(-80);
@@ -274,15 +343,56 @@
     $('#summary').textContent = `${clean(document.querySelector('.form-header-title-content')?.textContent || document.title)} · ${schema.questions.filter(q => !OMIT.has(q.type)).length} 项`;
     display();
   }
+  // 头部时间节点存在两种渲染：填写页用 .form-header-time-setting，编辑页还有
+  // .form-header-time-setting-text；节点尚未渲染时再退到整个设置区和头部。
+  const OPENING_SELECTORS = ['.form-header-time-setting', '.form-header-time-setting-text', '.form-header-setting-group', '.form-header'];
+  // 未开放时腾讯会弹「收集暂未开始」，正文为“本次收集暂未开始，开始时间为: MM-DD HH:mm”，
+  // 开放后这个弹窗消失，头部也可能只剩日期区间。两处都读，谁先读到用谁。
+  const DIALOG_SELECTORS = ['[class*=modal]', '[class*=Modal]', '[class*=dialog]', '[class*=Dialog]', '[role=dialog]'];
+  function openingFromNotice(text) {
+    const m = String(text).match(/开始时间[为是]?[:：]?\s*((?:\d{4}[年.\-/])?\d{1,2}[月.\-/]\d{1,2}日?\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)/);
+    if (!m) return null;
+    const parsed = readOpening(`${m[1]}开始`);
+    return parsed.at ? { ...parsed, label: `未开始提示：${m[1]}` } : null;
+  }
+  function readOpeningFromDialog() {
+    for (const selector of DIALOG_SELECTORS) {
+      for (const el of document.querySelectorAll(selector)) {
+        const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!/开始时间/.test(text)) continue;
+        const found = openingFromNotice(text);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+  function detectOpening() {
+    // 实测：起止时间都设置时，头部只渲染日期区间（12-07至12-08），精确到分的开始时间
+    // 只出现在未开放的「收集暂未开始」弹窗里，所以弹窗优先，没有再退回头部。
+    const notice = readOpeningFromDialog();
+    if (notice) return notice;
+    for (const selector of OPENING_SELECTORS) {
+      for (const el of document.querySelectorAll(selector)) {
+        const detected = readOpening(el.innerText || el.textContent || '');
+        if (detected.at) return detected;
+      }
+    }
+    return { at: '', kind: 'none', label: '' };
+  }
   function syncOpening() {
-    const header = document.querySelector('.form-header-time-setting') || document.querySelector('.form-header');
-    const detected = openingTime(header?.innerText || header?.textContent || '');
-    if (detected) knownOpening = detected;
+    const detected = detectOpening();
+    // 只给到日期、而开始日已经过去时（问卷已开放），不要再把 00:00 这种过期时刻回填。
+    const stale = detected.kind === 'date' && Date.parse(`${detected.at}+08:00`) <= Date.now();
+    if (detected.at && !stale) { knownOpening = detected.at; knownOpeningKind = detected.kind; knownOpeningLabel = detected.label; }
+    else if (stale) { knownOpening = ''; knownOpeningKind = 'open'; knownOpeningLabel = detected.label; }
     if (['armed', 'sending'].includes(state.phase)) return;
-    if ($('#follow').checked) {
-      $('#time').value = knownOpening;
-      $('#timehint').textContent = knownOpening ? '已同步问卷开放时间；调整时间将切换为自定义。' : '暂未识别到开放时间。可等待页面加载，或直接手动设置。';
-    } else $('#timehint').textContent = '当前使用自定义时间，重新勾选可恢复问卷开放时间。';
+    if (!$('#follow').checked) { $('#timehint').textContent = '当前使用自定义时间，重新勾选可恢复问卷开放时间。'; return; }
+    $('#time').value = knownOpening;
+    $('#timehint').textContent = knownOpening
+      ? knownOpeningKind === 'date' ? `按日期开放（${knownOpeningLabel}），已按开始日 00:00 填写，可手动调整。`
+        : '已同步问卷开放时间；调整时间将切换为自定义。'
+      : knownOpeningKind === 'open' ? `问卷已开放（${knownOpeningLabel}），可直接填写提交；需要定时请手动设置提交时间。`
+        : '暂未识别到开放时间。可等待页面加载，或直接手动设置。';
   }
   // 标题栏拖动：使用 Pointer Events 兼容鼠标与触屏，保持面板留在视口内。
   const panel = $('#panel'), drag = $('#drag');
@@ -323,7 +433,8 @@
   new MutationObserver(records => {
     if (openingCheck || !$('#follow').checked || !records.some(r => {
       const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
-      return el?.closest('.form-header') || Array.from(r.addedNodes).some(n => n.nodeType === 1 && (n.matches('.form-header') || n.querySelector('.form-header')));
+      return el?.closest('.form-header') || Array.from(r.addedNodes).some(n => n.nodeType === 1
+        && (n.matches('.form-header') || n.querySelector('.form-header') || /开始时间/.test(n.textContent || '')));
     })) return;
     openingCheck = true;
     requestAnimationFrame(() => { openingCheck = false; syncOpening(); });
@@ -339,7 +450,10 @@
     if (!schema.formId) throw new Error('没有识别到正式表单编号，已停止。');
     required = new Set(schema.questions.filter(q => q.required).map(q => q.id));
     for (const e of document.querySelectorAll('.question[data-qid]')) if (e.querySelector('.required-span')) required.add(e.dataset.qid);
-    render(); status('识别完成。请预填并核对时间，再启动。尚未发送报名数据。'); display();
+    render();
+    // 详情页说明：已提交过的表单通常会落在 #/fill-detail，重复提交会被服务器拒绝。
+    if (location.hash.startsWith('#/fill-detail')) addLog('当前是已提交后的详情页，再次提交会被服务器拒绝（18），本页只用于核对与预填。', 'error');
+    status('识别完成。请预填并核对时间，再启动。尚未发送报名数据。'); display();
   }
   function hasContent(v) {
     return v && (Array.isArray(v) ? v.length > 0 : typeof v === 'object' ? Object.keys(v).length > 0 : true);
@@ -449,14 +563,21 @@
   });
   $('#copy-log').onclick = () => {
     const t = state.timing || {};
-    const summary = `表单预填助手 1.2.3\n计划：${clock(state.target)}\n触发：${clock(t.triggerAt)}\n发出：${clock(t.requestAt)}\n响应：${clock(t.responseAt)}\n往返：${t.duration ?? '—'} ms\n状态：${state.phase || 'idle'}`;
+    const summary = `表单预填助手 ${VERSION}\n计划：${clock(state.target)}\n触发：${clock(t.triggerAt)}\n发出：${clock(t.requestAt)}\n响应：${clock(t.responseAt)}\n往返：${t.duration ?? '—'} ms\n状态：${state.phase || 'idle'}`;
     GM_setClipboard(summary + '\n\n' + logs.map(e => `${clock(e.at)} ${e.message}`).join('\n'), 'text');
     $('#copy-log').textContent = '已复制'; setTimeout(() => { $('#copy-log').textContent = '复制日志'; }, 1500);
   };
   $('#close').onclick = () => { $('#panel').hidden = true; $('#open').hidden = false; };
   $('#open').onclick = showPanel;
   $('#save').onclick = guard(() => { save(); status('预填已保存在本浏览器，尚未启动提交。'); });
-  $('#scan').onclick = guard(async () => { if (schema) save(); await scan(); });
+  $('#scan').onclick = guard(async () => {
+    if (!(await isLoggedIn())) { setLoginState(false); watchLogin(); throw new Error('需要登录腾讯文档后才能识别，请在本页登录。'); }
+    setLoginState(true); if (schema) save(); await scan();
+  });
+  $('#recheck').onclick = guard(async () => {
+    if (await isLoggedIn()) { setLoginState(true); await scan(); }
+    else status('仍未检测到登录状态，请确认已登录腾讯文档后再点一次。');
+  });
   $('#arm').onclick = guard(arm); $('#stop').onclick = () => cancel();
   $('#clear').onclick = () => {
     if (!confirm('请先核对腾讯网页的提交记录。清除本地记录不会撤销报名。确定清除本表预填和提交记录？')) return;
@@ -469,7 +590,7 @@
     if (s.phase === 'armed' && s.owner === OWNER) persist({ ...s, phase: 'cancelled', message: '页面已刷新或离开，定时已取消。预填保留，请重新核对并启动。' });
     release();
   });
-  renderLogs(); guard(scan)(); setInterval(updateCountdown, 250);
+  renderLogs(); guard(boot)(); setInterval(updateCountdown, 250);
   document.addEventListener('visibilitychange', () => {
     if (owned && state.phase === 'armed') {
       addLog(document.hidden ? '页面进入后台，浏览器可能延后计时' : '页面回到前台，重新检查定时');

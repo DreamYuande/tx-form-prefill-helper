@@ -13,13 +13,21 @@
 
 ## 安装与使用
 
-[点击安装脚本](https://raw.githubusercontent.com/DreamYuande/form-prefill-helper/main/form-prefill-helper.user.js) · [查看源代码](form-prefill-helper.user.js)
+[点击安装脚本](https://raw.githubusercontent.com/DreamYuande/tx-form-prefill-helper/main/form-prefill-helper.user.js) · [查看源代码](form-prefill-helper.user.js)
 
 1. 在浏览器安装 Tampermonkey 等兼容的用户脚本管理器。
 2. 新建脚本，将 `form-prefill-helper.user.js` 的完整内容粘贴进去并保存。
 3. 登录腾讯文档，打开收集表填写页；已经打开的页面需刷新一次。
 4. 在“常规”页预填资料，核对开放时间后启动。
 5. 保持页面打开、电脑不休眠。提交后以服务器返回结果和腾讯收集记录为准。
+
+## 自动更新
+
+脚本头部的 `@updateURL` / `@downloadURL` 指向本仓库 `main` 分支的 `form-prefill-helper.user.js`。Tampermonkey、Violentmonkey 等管理器默认每 24 小时拉一次元数据，发现 `@version` 变大就自动更新，也可以在管理面板里手动“检查更新”。
+
+- 发布新版本只需改 `@version` 并把同一路径的文件推到 `main`，用户不需要重装。
+- 从旧地址（`form-prefill-helper` 仓库）装过的副本，`@updateURL` 还是旧的，需要用上面的链接重新安装一次才会接上自动更新。
+- 面板右上角的版本号取自 `GM_info.script.version`，与实际加载的脚本一致，不再写死。
 
 ## 支持范围
 
@@ -51,11 +59,21 @@
 node --check form-prefill-helper.user.js
 node tests/core.cjs
 node tests/active-questions.cjs
+node tests/opening-time.cjs
 ```
 
-覆盖有效题目过滤、同名题保留、选项校验、北京时间解析、禁止提前提交、单次发送及未知结果处理。界面、日志和定时流程也在离线表单中做过模拟检查；这些检查不代替不同真实表单环境中的验证。
+覆盖有效题目过滤、同名题保留、选项校验、北京时间解析、头部时间文案解析、禁止提前提交、单次发送及未知结果处理。界面、日志和定时流程也在离线表单中做过模拟检查；这些检查不代替不同真实表单环境中的验证。
 
 ## 更新
+
+### 1.2.4
+
+- 修复识别不到开放时间。实测腾讯填写页头部文案有多种形态：只设开始时间是 `10-31 20:26开始`；**起止都设置时只给日期区间**（`12-07至12-08`）；按天收集也只有日期。旧正则要求“开始 + 时分”，这些情况全部匹配失败。
+- 新增“收集暂未开始”弹窗读取并优先使用：精确到分的开始时间只出现在这个弹窗里（`本次收集暂未开始，开始时间为: 12-07 12:50`），开放后弹窗消失、头部只剩日期区间，此时按日期处理；若开始日已过则不再回填过期的 00:00，改为提示“问卷已开放”。
+- 未登录时面板只显示“请先登录腾讯文档”，登录后自动继续识别，也可点“重新检测”手动触发。
+- 已提交过的表单会落在 `#/fill-detail`，现在也放行并在日志中提示重复提交会被拒绝（18）；`#/edit` 仍不注入。
+- 时间提示不再隐藏，识别结果直接显示在提交时间下方。
+- 修复自动更新地址：`@homepageURL` / `@supportURL` / `@downloadURL` / `@updateURL` 指向当前仓库；面板版本号改用 `GM_info.script.version`。
 
 ### 1.2.3
 
