@@ -2,7 +2,7 @@
 // @name         表单预填助手：预填与定时提交
 // @namespace    local.qqform.prefill
 // @license      MIT
-// @version      1.2.4
+// @version      1.2.5
 // @description  独立第三方表单工具：识别题目、保存预填、定时提交和日志；与平台官方无关联。
 // @match        https://docs.qq.com/form/*
 // @homepageURL  https://github.com/DreamYuande/tx-form-prefill-helper
@@ -17,6 +17,8 @@
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @grant        GM_info
+// @grant        GM_xmlhttpRequest
+// @connect      raw.githubusercontent.com
 // @noframes
 // ==/UserScript==
 
@@ -55,6 +57,24 @@
   const clean = s => String(s ?? '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
   const pad = v => String(v).padStart(2, '0');
   const supported = q => q.type in TEXT || q.type in CHOICE || OMIT.has(q.type);
+  // 版本比较只取数字段，缺位按 0 补齐：1.2 与 1.2.0 相等，1.10.0 大于 1.9.9。
+  function parseVersion(v) {
+    const parts = String(v ?? '').trim().replace(/^v/i, '').match(/\d+/g);
+    return parts ? parts.map(Number) : [];
+  }
+  function compareVersion(a, b) {
+    const x = parseVersion(a), y = parseVersion(b), n = Math.max(x.length, y.length);
+    for (let i = 0; i < n; i++) {
+      const d = (x[i] || 0) - (y[i] || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    return 0;
+  }
+  // 从远端脚本的元数据块里取 @version；取不到（例如返回了 HTML 错误页）时返回空串。
+  function remoteVersion(text) {
+    const m = String(text ?? '').match(/^[^\S\n]*\/\/[^\S\n]*@version[^\S\n]+([0-9][\w.\-+]*)/m);
+    return m ? m[1] : '';
+  }
   function parseTime(s) {
     return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(s || '') ? Date.parse(`${s}+08:00`) : NaN;
   }
@@ -180,7 +200,7 @@
     return Math.max(1, remaining);
   }
   if (typeof module === 'object' && module.exports) {
-    module.exports = { parseTime, openingTime, readOpening, openingFromNotice, normalize, buildAnswers, runAttempt, nextDelay }; return;
+    module.exports = { parseTime, openingTime, readOpening, openingFromNotice, normalize, buildAnswers, runAttempt, nextDelay, parseVersion, compareVersion, remoteVersion }; return;
   }
   const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const match = location.pathname.match(/^\/form\/(?:page\/|fill\/)?([^/]+)\/?$/);
@@ -207,17 +227,17 @@
     .body{flex:1;min-height:0;padding:10px 12px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dce4ee transparent}.body::-webkit-scrollbar{width:4px}.body::-webkit-scrollbar-thumb{background:#dce4ee;border-radius:4px}p{margin:0}#summary{font-size:10px;color:#93a1b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px}.section-heading{display:none}#fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}.row{min-width:0}.row.wide{grid-column:1/-1}.title{display:block;font-size:10px;font-weight:500;color:#6e7f95;margin-bottom:3px}
     input:not([type=checkbox]),textarea,select{display:block;width:100%;min-width:0;padding:6px 8px;border:1px solid #e0e7f0;border-radius:7px;background:#f8fafd;color:#2c4565;font-size:11px}textarea{height:31px;min-height:31px;resize:vertical;line-height:17px}textarea::placeholder{color:#b0b9c7;font-size:10px}select{height:31px}input:not([type=checkbox]):focus,textarea:focus,select:focus{outline:none;border-color:#92b0e5;background:white;box-shadow:0 0 0 2px #edf3ff}.option{display:flex;align-items:center;gap:6px;font-size:10px;padding:4px 0}input[type=checkbox]{width:13px;height:13px;margin:0;accent-color:#3972d9;flex:none}fieldset{border:0;padding:0;margin:0;min-width:0}.warn{font-size:10px;color:#b27c50}
     .schedule{margin-top:10px;padding-top:9px;border-top:1px solid #edf1f7}.follow{display:flex;align-items:center;gap:5px;font-size:10px;color:#8090a6;margin-bottom:6px;cursor:pointer}.follow span:last-child{margin-left:auto;font-size:9px;color:#a8b3c1}.time-card>.title{display:none}#time{font-variant-numeric:tabular-nums;font-size:11px;padding:6px;background:#fafcff}#timehint{display:block;font-size:9px;line-height:1.6;color:#9aa8ba;margin-top:4px}#timehint:empty{display:none}#gate{padding:16px 4px;text-align:center}#gate b{display:block;font-size:12px;color:#2b466b;margin-bottom:7px}#gate p{font-size:10px;color:#93a1b2;line-height:1.8;margin-bottom:11px}#gate button{font-size:10px;padding:5px 9px}#panel[data-login=out] #summary,#panel[data-login=out] #fields,#panel[data-login=out] .schedule,#panel[data-login=out] footer,#panel[data-login=out] .tabs{display:none}
-    footer{flex:none;padding:8px 12px 9px;border-top:1px solid #eaf0f7;background:#fff}.timer{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:5px}.timer-label{font-size:9px;color:#8ba0bb;display:flex;align-items:center;gap:4px}.dot{width:4px;height:4px;border-radius:50%;background:#9ab2d1}#count{font-size:14px;line-height:20px;font-weight:600;color:#3d6eb9;white-space:nowrap;font-variant-numeric:tabular-nums}#status{font-size:9px;line-height:14px;color:#92a0b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:7px}#panel[data-phase=success] #count{color:#258376}#panel[data-phase=unknown] #status,#panel[data-phase=rejected] #status{color:#b0784b}.actions{display:grid;grid-template-columns:1fr auto;gap:7px}.primary{background:#3972d9;color:white;border-color:#3972d9;font-size:11px;font-weight:600}.primary:hover{background:#2f63c2}#stop{font-size:10px;color:#91a0b4}.secondary{display:flex;justify-content:center;gap:18px;margin-top:5px}.secondary button{border:0;padding:1px 3px;font-size:9px;color:#9aa9bc;background:transparent}.footnote{display:none}
+    footer{flex:none;padding:8px 12px 9px;border-top:1px solid #eaf0f7;background:#fff}.timer{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:5px}.timer-label{font-size:9px;color:#8ba0bb;display:flex;align-items:center;gap:4px}.dot{width:4px;height:4px;border-radius:50%;background:#9ab2d1}#count{font-size:14px;line-height:20px;font-weight:600;color:#3d6eb9;white-space:nowrap;font-variant-numeric:tabular-nums}#status{font-size:9px;line-height:14px;color:#92a0b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:7px}#panel[data-phase=success] #count{color:#258376}#panel[data-phase=unknown] #status,#panel[data-phase=rejected] #status{color:#b0784b}.actions{display:grid;grid-template-columns:1fr auto;gap:7px}.primary{background:#3972d9;color:white;border-color:#3972d9;font-size:11px;font-weight:600}.primary:hover{background:#2f63c2}#stop{font-size:10px;color:#91a0b4}.secondary{display:flex;justify-content:center;gap:18px;margin-top:5px}.secondary button{border:0;padding:1px 3px;font-size:9px;color:#9aa9bc;background:transparent}.footnote{display:none}#check-update{margin-left:auto;font-size:10px;color:#9aa9bb}#check-update:hover{background:transparent;color:#5d82c6;text-decoration:underline}#update-link{margin-left:auto;padding:8px 3px 7px;font-size:10px;line-height:1;color:#3972d9;text-decoration:underline;border-bottom:2px solid transparent;white-space:nowrap}
     .metrics{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:9px}.metric{padding:7px 8px;background:#f7f9fd;border:1px solid #edf1f7;border-radius:8px;min-width:0}.metric span{display:block;font-size:9px;color:#9aa8ba}.metric b{display:block;font-size:11px;font-weight:500;color:#5d7799;margin-top:2px;white-space:nowrap}.log-tools{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;gap:6px}.log-tools span{font-size:9px;color:#a0adbd}.log-tools button{font-size:9px;padding:4px 7px}#log-list{margin:0;padding:0;list-style:none}.entry{padding:7px 0;border-bottom:1px solid #f0f3f8;display:grid;grid-template-columns:76px 1fr;gap:6px;font-size:10px;color:#718198;line-height:1.55;overflow-wrap:anywhere}.entry time{font:9px/1.7 Consolas,monospace;color:#9baabf}.entry[data-level=error]{color:#b17b4b}.entry[data-level=success]{color:#368976}.empty{font-size:10px;color:#a1aec0;padding:15px 0;text-align:center}.hint{font-size:10px;color:#9ba8b8;line-height:1.7}details{border-top:1px solid #edf1f7;margin-top:12px;padding-top:8px}summary{cursor:pointer;font-size:10px;color:#9aa9bb}details p{margin-top:7px}#clear{font-size:9px;color:#ae8c8c;background:#fffafb;border-color:#f1e6e9;margin-top:8px;padding:4px 6px}
     #open{pointer-events:auto;position:absolute;right:18px;bottom:22px;border:0;border-radius:22px;background:#3972d9;color:#fff;box-shadow:0 4px 18px #3972d938;padding:9px 13px;font-size:11px}@media(max-width:380px){#panel{right:8px;top:12px}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
-  </style><section id="panel" role="dialog" aria-label="报名预填与定时提交" data-phase="idle"><header id="drag" title="按住标题栏拖动位置"><div class="brand" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="4" width="14" height="17" rx="3"/><path d="M9 4V3h6v3H9V4M9 11h6M9 15h4"/></svg></div><div class="heading"><h3>表单预填助手<span class="version">1.2.4</span></h3></div><span class="grip" aria-hidden="true">⠿</span><button id="close" aria-label="收起" title="收起，计时继续">−</button></header>
-    <nav class="tabs" role="tablist" aria-label="面板内容"><button id="tab-normal" role="tab" aria-selected="true" aria-controls="normal-page">常规</button><button id="tab-log" role="tab" aria-selected="false" aria-controls="log-page">日志<span id="log-count">0</span></button></nav>
+  </style><section id="panel" role="dialog" aria-label="报名预填与定时提交" data-phase="idle"><header id="drag" title="按住标题栏拖动位置"><div class="brand" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="4" width="14" height="17" rx="3"/><path d="M9 4V3h6v3H9V4M9 11h6M9 15h4"/></svg></div><div class="heading"><h3>表单预填助手<span class="version">1.2.5</span></h3></div><span class="grip" aria-hidden="true">⠿</span><button id="close" aria-label="收起" title="收起，计时继续">−</button></header>
+    <nav class="tabs" role="tablist" aria-label="面板内容"><button id="tab-normal" role="tab" aria-selected="true" aria-controls="normal-page">常规</button><button id="tab-log" role="tab" aria-selected="false" aria-controls="log-page">日志<span id="log-count">0</span></button><button id="check-update" type="button" title="从 GitHub 检查脚本更新">检查更新</button><a id="update-link" target="_blank" rel="noopener noreferrer" hidden></a></nav>
     <div id="normal-page" class="body" role="tabpanel" aria-labelledby="tab-normal"><div id="gate" hidden><b>请先登录腾讯文档</b><p>未登录时读不到题目和开放时间。在本页登录后会自动继续识别，无需刷新。</p><button id="recheck">我已完成登录，重新检测</button></div><p id="summary">正在识别问卷……</p><fieldset id="config"><div class="section-heading"><span id="field-count"></span></div><div id="fields"></div><div class="schedule"><div class="time-card"><label class="follow"><input id="follow" type="checkbox" checked><span>跟随问卷开放时间</span><span>北京时间</span></label><label class="title" for="time">提交时间</label><input id="time" type="datetime-local" step="1"><p id="timehint"></p></div></div></fieldset></div>
     <div id="log-page" class="body" role="tabpanel" aria-labelledby="tab-log" hidden><div class="metrics"><div class="metric"><span>计划提交</span><b id="metric-target">—</b></div><div class="metric"><span>定时触发偏差</span><b id="metric-trigger">—</b></div><div class="metric"><span>请求发起偏差</span><b id="metric-sent">—</b></div><div class="metric"><span>响应耗时</span><b id="metric-network">—</b></div></div><div class="log-tools"><span>仅记录时间和状态</span><button id="copy-log">复制日志</button></div><ul id="log-list" aria-live="polite"></ul><details><summary>说明与本地记录</summary><p class="hint">按住标题栏拖动，收起后计时继续。默认跟随开放时间，手动修改可自定义。刷新或离开会取消定时，预填保留。</p><p class="hint">后台计时节流、系统时钟、网络及服务器处理均可能影响后台记录时间。日志中的偏差按本机时钟计算，不代表服务器入库耗时；复制日志可帮助定位。</p><p class="hint">仅适配普通收集表的常见题型，附件、签名、考试、名单和跳题等特殊流程暂不支持。验证码需自行处理。</p><button id="clear">清除本表预填及提交记录</button></details></div>
     <footer><div class="timer"><div class="timer-label"><span class="dot"></span>倒计时</div><div id="count">等待启动</div></div><div id="status" role="status">正在准备……</div><div class="actions"><button id="arm" class="primary">启动定时提交</button><button id="stop">取消</button></div><div class="secondary"><button id="save">保存预填</button><button id="scan">重新识别</button></div></footer></section><button id="open" hidden>报名助手</button>`;
   const $ = s => ui.querySelector(s);
   // 版本号以脚本头部的 @version 为准，避免面板、日志与元数据三处写死不一致。
-  const VERSION = (typeof GM_info === "object" && GM_info?.script?.version) || "1.2.4";
+  const VERSION = (typeof GM_info === "object" && GM_info?.script?.version) || "1.2.5";
   $(".version").textContent = VERSION;
   // 未登录时先只显示登录提示：题目和开放时间都靠登录态接口与渲染结果，未登录必然读不到。
   let loginOut = null, loginTimer = 0;
@@ -584,6 +604,52 @@
     release(); localStorage.removeItem(OWNERKEY); GM_deleteValue(KEY); GM_deleteValue(TASK);
     config = { values: {}, time: '' }; state = { phase: 'idle' }; if (schema) render(); status('本表本地内容已清除。'); $('#count').textContent = '尚未启动';
   };
+  // 检查更新：读取 @downloadURL 指向的脚本头部，只比对 @version，不执行远端代码。
+  // 页面自身可能有 CSP 限制跨域连接，优先走 GM_xmlhttpRequest，没有该权限时退到 fetch。
+  const UPDATE_SOURCE = (typeof GM_info === 'object' && (GM_info?.script?.downloadURL || GM_info?.script?.updateURL))
+    || 'https://raw.githubusercontent.com/DreamYuande/tx-form-prefill-helper/main/form-prefill-helper.user.js';
+  function requestText(url) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest === 'function') {
+        GM_xmlhttpRequest({
+          method: 'GET', url, nocache: true, timeout: 15000,
+          onload: r => (r.status >= 200 && r.status < 300 && r.responseText)
+            ? resolve(r.responseText) : reject(new Error(`HTTP ${r.status || '无响应'}`)),
+          onerror: () => reject(new Error('网络请求被拦截或失败')),
+          ontimeout: () => reject(new Error('请求超时')),
+        });
+        return;
+      }
+      fetch(url, { cache: 'no-store' }).then(r => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`)))).then(resolve, reject);
+    });
+  }
+  let checking = false;
+  // 结果直接显示在按钮上（已是最新 / 检查失败），详细原因写进 title 和日志；
+  // 发现新版时按钮原地换成安装链接，点开后由脚本管理器接管安装，不执行远端代码。
+  async function checkUpdate() {
+    if (checking) return;
+    checking = true;
+    const button = $('#check-update'), link = $('#update-link');
+    const label = (text, detail) => { button.textContent = text; button.title = detail || '从 GitHub 检查脚本更新'; };
+    button.hidden = false; link.hidden = true; button.disabled = true; label('检查中');
+    try {
+      const remote = remoteVersion(await requestText(UPDATE_SOURCE));
+      if (!remote) throw new Error('没有取到远程版本号');
+      if (compareVersion(remote, VERSION) > 0) {
+        link.href = UPDATE_SOURCE; link.textContent = `安装 v${remote}`; link.title = `发现新版 v${remote}，当前 v${VERSION}`;
+        button.hidden = true; link.hidden = false;
+        addLog(`检查更新：发现新版 v${remote}，当前 v${VERSION}`, 'info');
+      } else {
+        label('已是最新', `当前 v${VERSION}，远程 v${remote}`);
+        addLog(`检查更新：已是最新 v${VERSION}（远程 v${remote}）`, 'success');
+      }
+    } catch (e) {
+      label('检查失败', `检查更新失败：${e.message}`);
+      addLog(`检查更新失败：${e.message}`, 'error');
+    } finally { button.disabled = false; checking = false; }
+  }
+  $('#check-update').onclick = checkUpdate;
+  GM_registerMenuCommand('检查脚本更新', checkUpdate);
   GM_registerMenuCommand('打开报名预填窗口', showPanel);
   window.addEventListener('pagehide', () => {
     const s = GM_getValue(TASK, {});
